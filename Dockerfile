@@ -49,6 +49,8 @@ FROM ${OPENCLAW_BUN_IMAGE} AS bun-binary
 FROM ${OPENCLAW_NODE_BOOKWORM_IMAGE} AS build
 ARG OPENCLAW_BUNDLED_PLUGIN_DIR
 ARG OPENCLAW_EXTENSIONS
+ARG OPENCLAW_PNPM_FETCH_RETRIES=5
+ARG OPENCLAW_PNPM_FETCH_TIMEOUT=300000
 
 # Copy pinned Bun binary from the official image instead of fetching via curl.
 COPY --from=bun-binary /usr/local/bin/bun /usr/local/bin/bun
@@ -69,11 +71,19 @@ COPY --from=workspace-deps /out/${OPENCLAW_BUNDLED_PLUGIN_DIR}/ ./${OPENCLAW_BUN
 
 # Reduce OOM risk on low-memory hosts during dependency installation.
 # Docker builds on small VMs may otherwise fail with "Killed" (exit 137).
+# Native agent tarballs can be large enough for slow links to exceed pnpm's
+# default per-request timeout, so keep Docker installs retry-tolerant.
 RUN --mount=type=cache,id=openclaw-pnpm-store,target=/root/.local/share/pnpm/store,sharing=locked \
-    NODE_OPTIONS=--max-old-space-size=2048 pnpm install --frozen-lockfile \
+    NODE_OPTIONS=--max-old-space-size=2048 \
+    pnpm_config_fetch_retries="$OPENCLAW_PNPM_FETCH_RETRIES" \
+    pnpm_config_fetch_timeout="$OPENCLAW_PNPM_FETCH_TIMEOUT" \
+    pnpm_config_fetch_retry_mintimeout=10000 \
+    pnpm_config_fetch_retry_maxtimeout=120000 \
+    pnpm install --frozen-lockfile \
       --config.supportedArchitectures.os=linux \
       --config.supportedArchitectures.cpu="$(node -p 'process.arch')" \
-      --config.supportedArchitectures.libc=glibc
+      --config.supportedArchitectures.libc=glibc && \
+    test -x node_modules/.bin/tsdown
 
 # pnpm v10+ may append peer-resolution hashes to virtual-store folder names; do not hardcode `.pnpm/...`
 # paths. Matrix's native downloader can hit transient release CDN errors while
